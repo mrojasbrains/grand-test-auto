@@ -18,6 +18,7 @@ import { Bubbles } from '../ui/bubbles';
 import { Hud, type CaseOutcome, type DialogueLine } from '../ui/hud';
 import { portraitFor } from '../ui/portrait';
 import { sfx } from '../ui/sfx';
+import { TIER_NAMES, initialTier, saveTier, settingsFor, type Tier } from './quality';
 
 type Phase = 'menu' | 'briefing' | 'seek' | 'escort' | 'scanning' | 'result' | 'leaving';
 type RunMode = Difficulty | 'practice';
@@ -128,7 +129,6 @@ export class Game {
   private playerBody: Body;
   private bossBody: Body;
   private janitorBody: Body;
-  private crowdBodies: Body[];
   private patientBody: Body | null = null;
   private patient: Agent | null = null;
   private slip: Slip | null = null;
@@ -164,16 +164,24 @@ export class Game {
   private menuAngle = 0.6;
   private camTarget = new THREE.Vector3();
   private raycaster = new THREE.Raycaster();
-  private slowFrames = 0;
-  private lowQuality: boolean;
+  private tier: Tier;
+  private tierLocked: boolean;
+  private sun!: THREE.DirectionalLight;
+  private perfT = 0;
+  private perfN = 0;
+  // Skip the first measurement window: shaders compile then.
+  private perfWarmup = 1;
+  private frameNo = 0;
+  private minimapT = 0;
   private lastSpot = '';
 
   constructor(canvas: HTMLCanvasElement, ui: HTMLElement) {
-    const coarse = window.matchMedia('(pointer: coarse)').matches;
-    this.lowQuality = coarse || new URLSearchParams(location.search).get('q') === 'low';
+    const choice = initialTier();
+    this.tier = choice.tier;
+    this.tierLocked = choice.locked;
 
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.lowQuality ? 1.5 : 2));
+    // Multisampling is the one setting that cannot change later, so the weakest tier skips it.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.tier > 0, powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.92;
@@ -194,12 +202,11 @@ export class Game {
     this.scene.add(this.boss.ch.root);
 
     this.particles = new Particles(this.scene);
-    this.crowd = new Crowd(this.scene, this.hospital.nav, this.lowQuality);
+    this.crowd = new Crowd(this.scene, this.hospital.nav);
     this.gags = new Gags(this.scene, this.hospital.nav, this.particles);
     this.playerBody = { agent: this.player, radius: 0.38, mass: 3, isPlayer: true };
     this.bossBody = { agent: this.boss, radius: 0.4, mass: Infinity };
     this.janitorBody = { agent: this.gags.janitor, radius: 0.4, mass: 1.5 };
-    this.crowdBodies = this.crowd.bodies();
 
     const layer = document.createElement('div');
     layer.className = 'bubble-layer';
@@ -251,12 +258,67 @@ export class Game {
       () => this.openPause(),
     );
 
-    if (!this.lowQuality) {
-      this.setupComposer();
-    }
     this.bindInput(canvas);
     window.addEventListener('resize', () => this.resize());
+    this.applyTier(this.tier);
+  }
+
+  private applyTier(t: Tier): void {
+    this.tier = t;
+    const s = settingsFor(t);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, s.pixelRatio));
+    if (s.ambientOcclusion && !this.composer) {
+      this.setupComposer();
+    }
+    if (!s.ambientOcclusion && this.composer) {
+      this.composer.dispose();
+      this.composer = null;
+    }
+    const shadow = this.sun.shadow;
+    if (shadow.mapSize.x !== s.shadowSize) {
+      shadow.mapSize.set(s.shadowSize, s.shadowSize);
+      shadow.map?.dispose();
+      shadow.map = null;
+    }
+    shadow.radius = t === 0 ? 1 : 3;
+    this.renderer.shadowMap.autoUpdate = !s.shadowEveryOtherFrame;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.crowd.setDensity(s.walkers, s.seated);
     this.resize();
+  }
+
+  // Watches real frame times and steps quality down while the game runs below ~45 fps.
+  // It never steps back up, so it cannot oscillate; the result is remembered for next time.
+  private watchPerf(raw: number): void {
+    if (this.tierLocked || raw > 0.25 || document.hidden) {
+      return;
+    }
+    this.perfT += raw;
+    this.perfN++;
+    if (this.perfT < 2) {
+      return;
+    }
+    const avg = this.perfT / this.perfN;
+    this.perfT = 0;
+    this.perfN = 0;
+    if (this.perfWarmup > 0) {
+      this.perfWarmup--;
+      return;
+    }
+    if (avg <= 1 / 45) {
+      return;
+    }
+    if (this.tier > 0) {
+      this.applyTier((this.tier - 1) as Tier);
+      saveTier(this.tier);
+      return;
+    }
+    // Already at the lowest tier: render fewer pixels, down to a floor.
+    const pr = this.renderer.getPixelRatio();
+    if (avg > 1 / 30 && pr > 0.7) {
+      this.renderer.setPixelRatio(Math.max(0.7, pr - 0.15));
+      this.resize();
+    }
   }
 
   // ---------------------------------------------------------------- setup
@@ -272,11 +334,10 @@ export class Game {
     this.scene.add(hemi);
 
     const sun = new THREE.DirectionalLight('#ffeed6', 3.0);
+    this.sun = sun;
     sun.position.set(-22, 42, 26);
     sun.target.position.set(0, 0, 4);
     sun.castShadow = true;
-    const size = this.lowQuality ? 2048 : 4096;
-    sun.shadow.mapSize.set(size, size);
     const cam = sun.shadow.camera;
     cam.left = -44;
     cam.right = 44;
@@ -286,7 +347,6 @@ export class Game {
     cam.far = 120;
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.035;
-    sun.shadow.radius = 3;
     this.scene.add(sun, sun.target);
   }
 
@@ -356,8 +416,10 @@ export class Game {
     this.openMenu();
     let last = performance.now();
     const loop = (now: number): void => {
-      const dt = Math.min(0.05, (now - last) / 1000);
+      const raw = (now - last) / 1000;
+      const dt = Math.min(0.05, raw);
       last = now;
+      this.watchPerf(raw);
       this.update(dt);
       this.render(dt);
       requestAnimationFrame(loop);
@@ -877,7 +939,7 @@ export class Game {
     this.updateMarkers(dt);
     this.updateCamera(dt);
     this.updateWallFade(dt);
-    this.drawMinimap();
+    this.drawMinimap(dt);
     this.bubbles.update(dt, this.camera, this.phase === 'menu' || this.paused);
   }
 
@@ -894,7 +956,7 @@ export class Game {
   }
 
   private updateCollisions(dt: number): void {
-    const bodies: Body[] = [this.playerBody, this.bossBody, this.janitorBody, ...this.crowdBodies];
+    const bodies: Body[] = [this.playerBody, this.bossBody, this.janitorBody, ...this.crowd.bodies()];
     if (this.patientBody && !this.onMachine && !this.yank) {
       bodies.push(this.patientBody);
     }
@@ -1482,10 +1544,13 @@ export class Game {
     }
   }
 
-  private drawMinimap(): void {
-    if (this.phase === 'menu') {
+  private drawMinimap(dt: number): void {
+    this.minimapT += dt;
+    // 20 redraws a second is plenty for a map.
+    if (this.phase === 'menu' || this.minimapT < 0.05) {
       return;
     }
+    this.minimapT = 0;
     const mode = this.run?.mode ?? 'easy';
     const difficulty: Difficulty = mode === 'practice' ? 'easy' : mode;
     this.hud.minimap.draw({
@@ -1499,19 +1564,12 @@ export class Game {
   }
 
   private render(dt: number): void {
+    this.frameNo++;
+    if (!this.renderer.shadowMap.autoUpdate) {
+      this.renderer.shadowMap.needsUpdate = this.frameNo % 2 === 0;
+    }
     if (this.composer) {
       this.composer.render(dt);
-      // Drop ambient occlusion if the device cannot keep up.
-      if (dt > 1 / 32) {
-        this.slowFrames++;
-        if (this.slowFrames > 90) {
-          this.composer = null;
-          this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-          this.resize();
-        }
-      } else {
-        this.slowFrames = Math.max(0, this.slowFrames - 1);
-      }
       return;
     }
     this.renderer.render(this.scene, this.camera);
@@ -1529,6 +1587,8 @@ export class Game {
       total: this.run?.total,
       strikes: this.run?.strikes,
       cases: CASES.length,
+      quality: TIER_NAMES[this.tier],
+      pixelRatio: this.renderer.getPixelRatio(),
       gag: this.gagRunning(),
       yank: this.yank?.t ?? null,
       detour: this.detour?.stage ?? null,

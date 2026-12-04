@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Agent } from './agent';
 import { Character, JANITOR_LOOK } from './character';
 import { mat } from './materials';
+import { mergeStatic } from './merge';
 import type { NavGrid, P2 } from './nav';
 import type { Particles } from './particles';
 
@@ -145,6 +146,8 @@ export class Gags {
   ) {
     for (const [x, z, r] of CART_SPOTS) {
       const g = buildCart();
+      // A cart tips over as one piece, so its parts can be one mesh per colour.
+      mergeStatic(g, new Set());
       g.position.set(x, 0, z);
       g.rotation.y = r;
       scene.add(g);

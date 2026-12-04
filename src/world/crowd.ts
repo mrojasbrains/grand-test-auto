@@ -71,14 +71,14 @@ export class Crowd {
   readonly walkers: Walker[] = [];
   readonly seated: Character[] = [];
   private chatterT = 4;
+  // Weaker devices show fewer people; the rest are hidden and skipped entirely.
+  private activeWalkers: number;
 
   constructor(
     scene: THREE.Scene,
     private nav: NavGrid,
-    lowQuality: boolean,
   ) {
-    const walkerCount = lowQuality ? 9 : CROWD_LOOKS.length;
-    for (let k = 0; k < walkerCount; k++) {
+    for (let k = 0; k < CROWD_LOOKS.length; k++) {
       const look = CROWD_LOOKS[k % CROWD_LOOKS.length];
       const a = new Agent(new Character(look), 1.3 + Math.random() * 0.7);
       const s = WANDER_SPOTS[k % WANDER_SPOTS.length];
@@ -87,8 +87,7 @@ export class Crowd {
       scene.add(a.ch.root);
       this.walkers.push({ agent: a, wait: Math.random() * 4, bumpCooldown: 0 });
     }
-    const seatCount = lowQuality ? 4 : SEATED_LOOKS.length;
-    const seats = [...SEATS].sort(() => Math.random() - 0.5).slice(0, seatCount);
+    const seats = [...SEATS].sort(() => Math.random() - 0.5).slice(0, SEATED_LOOKS.length);
     seats.forEach((seat, k) => {
       const c = new Character(SEATED_LOOKS[k % SEATED_LOOKS.length]);
       c.setPose('sit');
@@ -102,18 +101,34 @@ export class Crowd {
     chef.root.rotation.y = Math.PI;
     scene.add(chef.root);
     this.seated.push(chef);
+    this.activeWalkers = this.walkers.length;
+  }
+
+  setDensity(walkers: number, seated: number): void {
+    this.activeWalkers = Math.min(walkers, this.walkers.length);
+    this.walkers.forEach((w, k) => {
+      w.agent.ch.root.visible = k < this.activeWalkers;
+    });
+    // The chef (last) always stays.
+    this.seated.forEach((c, k) => {
+      c.root.visible = k >= this.seated.length - 1 || k < seated;
+    });
+  }
+
+  private active(): Walker[] {
+    return this.walkers.slice(0, this.activeWalkers);
   }
 
   bodies(): Body[] {
-    return this.walkers.map((w) => ({ agent: w.agent, radius: 0.36, mass: 1 }));
+    return this.active().map((w) => ({ agent: w.agent, radius: 0.36, mass: 1 }));
   }
 
   walker(agent: Agent): Walker | undefined {
-    return this.walkers.find((w) => w.agent === agent);
+    return this.active().find((w) => w.agent === agent);
   }
 
   update(dt: number, wanders: (a: Agent) => THREE.Vector3 | null): void {
-    for (const w of this.walkers) {
+    for (const w of this.active()) {
       w.bumpCooldown = Math.max(0, w.bumpCooldown - dt);
       if (w.agent.ch.busy()) {
         w.agent.idle(dt);
@@ -133,7 +148,9 @@ export class Crowd {
       w.agent.ch.update(dt);
     }
     for (const c of this.seated) {
-      c.update(dt);
+      if (c.root.visible) {
+        c.update(dt);
+      }
     }
   }
 
@@ -144,7 +161,7 @@ export class Crowd {
       return;
     }
     this.chatterT = 5 + Math.random() * 6;
-    const close = this.walkers.filter((w) => w.agent.pos.distanceTo(near) < 14);
+    const close = this.active().filter((w) => w.agent.pos.distanceTo(near) < 14);
     if (close.length === 0) {
       return;
     }

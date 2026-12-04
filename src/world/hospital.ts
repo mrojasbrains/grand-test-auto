@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeStatic } from './merge';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { ROOMS, type RoomId } from '../data/rooms';
 import { mat } from './materials';
@@ -437,6 +438,16 @@ export function buildHospital(): Hospital {
       }
     }
   };
+
+  // Walls fade and are raycast, signs fade, barriers toggle, beds slide: everything else is static.
+  const keep = new Set<THREE.Object3D>([...walls, ...walls.map((w) => w.userData.cap as THREE.Object3D), ...signs]);
+  for (const rig of rooms.values()) {
+    keep.add(rig.barrier);
+    keep.add(rig.machine.bed);
+  }
+  // Scan-room glow materials pulse individually, so they never share with lookalikes.
+  const glow = new Set<THREE.Material>([...rooms.values()].flatMap((r) => r.machine.glow));
+  mergeStatic(root, keep, glow);
 
   return { root, nav, walls, signs, rooms, screens, setOpenRooms };
 }

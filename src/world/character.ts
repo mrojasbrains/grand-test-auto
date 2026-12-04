@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
-import { clip, template, type ModelName } from './assets';
+import { clip, partColors, template, type ModelName, type PartRange } from './assets';
 
 export interface Look {
   model: ModelName;
@@ -30,6 +30,26 @@ function skinFor(look: Look): string {
 const WALK_REF = 1.9;
 const RUN_REF = 5.2;
 
+// Looks with identical colours (a patient and their portrait) share one geometry.
+const geometryCache = new Map<string, THREE.BufferGeometry>();
+
+function recolored(model: string, base: THREE.BufferGeometry, parts: PartRange[], colors: Record<string, string>): THREE.BufferGeometry {
+  const key = `${model}|${JSON.stringify(colors)}`;
+  const hit = geometryCache.get(key);
+  if (hit) {
+    return hit;
+  }
+  // Shares every buffer with the template except the colours.
+  const g = new THREE.BufferGeometry();
+  g.setIndex(base.index);
+  for (const [name, attr] of Object.entries(base.attributes)) {
+    g.setAttribute(name, attr);
+  }
+  g.setAttribute('color', partColors(parts, colors));
+  geometryCache.set(key, g);
+  return g;
+}
+
 export class Character {
   readonly root = new THREE.Group();
   readonly height: number;
@@ -52,24 +72,17 @@ export class Character {
     this.height = BASE_HEIGHT * look.scale;
     const colors: Record<string, string> = { Skin: skinFor(look), Face: EYE_COLOR, ...look.colors };
     this.model.traverse((o) => {
-      const mesh = o as THREE.Mesh;
+      const mesh = o as THREE.SkinnedMesh;
       if (!mesh.isMesh) {
         return;
       }
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      mesh.frustumCulled = false;
-      const recolor = (m: THREE.Material): THREE.Material => {
-        const sm = m as THREE.MeshStandardMaterial;
-        const color = colors[sm.name];
-        if (!color) {
-          return sm;
-        }
-        const c = sm.clone();
-        c.color.set(color);
-        return c;
-      };
-      mesh.material = Array.isArray(mesh.material) ? mesh.material.map(recolor) : recolor(mesh.material);
+      mesh.frustumCulled = true;
+      const parts = mesh.userData.parts as PartRange[] | undefined;
+      if (parts) {
+        mesh.geometry = recolored(look.model, mesh.geometry, parts, colors);
+      }
     });
     this.pivot.add(this.model);
     this.root.add(this.pivot);
@@ -156,6 +169,10 @@ export class Character {
 
   update(dt: number): void {
     this.t += dt;
+    // A seated pose is a single held frame: nothing to animate until something else plays.
+    if (this.pose === 'sit' && !this.oneShot) {
+      return;
+    }
     if (!this.oneShot) {
       this.locomotion();
     }

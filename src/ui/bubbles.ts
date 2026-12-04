@@ -5,6 +5,8 @@ interface Bubble {
   target: THREE.Object3D;
   height: number;
   until: number;
+  // Measured once; reading layout every frame is expensive.
+  width: number;
 }
 
 // Speech bubbles that float above characters' heads.
@@ -21,7 +23,7 @@ export class Bubbles {
     el.className = `bubble ${kind}`;
     el.textContent = text;
     this.layer.append(el);
-    this.items.push({ el, target, height, until: this.now + seconds });
+    this.items.push({ el, target, height, until: this.now + seconds, width: 0 });
   }
 
   clear(target?: THREE.Object3D): void {
@@ -53,7 +55,10 @@ export class Bubbles {
       const off = this.v.z > 1 || Math.abs(this.v.x) > 1.2 || Math.abs(this.v.y) > 1.2;
       b.el.style.display = hidden || off ? 'none' : '';
       // Keep the whole bubble on screen near the edges.
-      const half = b.el.offsetWidth / 2 + 6;
+      if (b.width === 0 && !hidden && !off) {
+        b.width = b.el.offsetWidth;
+      }
+      const half = b.width / 2 + 6;
       const x = Math.min(Math.max(((this.v.x + 1) / 2) * w, half), w - half);
       b.el.style.transform = `translate(-50%, -100%) translate(${x}px, ${((1 - this.v.y) / 2) * h}px)`;
       return true;
