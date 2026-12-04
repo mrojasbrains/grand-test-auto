@@ -1,0 +1,2 @@
+Character models and animations: "Ultimate Animated Character Pack" by Quaternius (quaternius.com).
+License: CC0 1.0 Universal (public domain). Repacked to meshopt-compressed GLB for the web.
